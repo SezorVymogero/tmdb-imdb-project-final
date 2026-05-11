@@ -1,0 +1,661 @@
+---
+title: "Movie Rating Prediction Using TMDB and IMDb Data"
+author: "Sergey Morozov"
+date: "`r Sys.Date()`"
+output: word_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(
+  echo = TRUE,
+  warning = FALSE,
+  message = FALSE
+)
+
+library(tidyverse)
+library(caret)
+library(randomForest)
+library(lubridate)
+library(rpart)
+library(rpart.plot)
+library(knitr)
+
+simple_table <- function(df) {
+
+  kable(
+    df,
+    digits = 2,
+    caption = NULL
+  )
+}
+```
+
+# Introduction
+
+Online movie platforms collect large amounts of information about films such as budgets, revenues, popularity scores, genres and audience votes. These parameters can possibly be useful in making estimates about the viewers' ratings for the movie. The purpose of this project is to explore the potential of predicting IMDb rating based on movie characteristics and visualize it. As we know, “The simple graph has brought more information to the data analyst’s mind than any other device.” — John Tukey
+
+The main prediction target in this project is `averageRating`. Explanatory variables include financial information, popularity measurements, runtime, release year, vote statistics, and genre information.
+
+The project includes:
+-exploratory data analysis
+-preprocessing and feature engineering
+-regression modeling
+-tree based machine learning models
+-model evaluation using RMSE and R-squared
+
+Not only is it important to develop prediction models but it is equally important to find out which features of the movies can predict their ratings best.
+
+# Research Objective
+
+This project investigates the following questions:
+
+**1. Can movie-related variables such as popularity, budget, runtime, revenue, release year, and vote statistics be used to predict IMDb ratings?**
+
+**2. Which machine learning model provides the best performance for predicting IMDb ratings?**
+
+I expect that movies with higher popularity and more audience interaction may receive higher ratings because they attract more attention online. I also expect that those large-scale movies which have more budget and high revenues might achieve better rating scores because of their good quality of production. It is also possible that more sophisticated algorithms, including random forest, will perform better than simple algorithms such as linear regression since these can model nonlinear associations among different variables.
+
+# Dataset
+
+```{r load-data}
+
+data_url <- "https://raw.githubusercontent.com/SezorVymogero/tmdb-imdb-project-final/refs/heads/main/TMDB%20%20IMDB%20Movies%20Dataset%20(first%2020%20000%20lines).csv"
+
+movies_raw <- read_csv(data_url)
+
+glimpse(movies_raw)
+```
+
+The data set is a mix of data from both TMDB and IMDb. The data set includes data on movie information, financial details, measures of popularity, information about languages used, and audience rating information. Prior to developing models for predicting, one should be familiar with the data set structure and possible problems.
+
+There are several variables having many missing values. Some variables which are useless for prediction will not be considered while developing any model.
+
+## Missing Data Inspection
+
+```{r missing-values}
+
+missing_summary <- tibble(
+  variable = names(movies_raw),
+  missing_count = colSums(is.na(movies_raw))
+)
+
+simple_table(missing_summary)
+```
+
+## Feature Selection
+
+```{r select-features}
+
+movies <- movies_raw %>%
+  select(
+    averageRating,
+    popularity,
+    runtime,
+    budget,
+    revenue,
+    vote_count,
+    numVotes,
+    release_date,
+    genres,
+    original_language
+  )
+
+glimpse(movies)
+```
+
+I selected the variables which would reasonably impact the rating of the movies. Variables like URL, picture path, and textual description are ignored since they are irrelevant for any numerical model.
+
+## Numerical Variable Overview
+
+```{r summary-statistics}
+
+movies %>%
+  select(
+    averageRating,
+    popularity,
+    runtime,
+    budget,
+    revenue,
+    vote_count,
+    numVotes
+  ) %>%
+  summary()
+```
+
+We see that several variables exhibit an extremely large range. This is mainly due to the fact that revenue, budget and vote counts are highly skewed by a few blockbusters.
+
+## Distribution of IMDb Ratings
+
+```{r imdb-rating-distribution}
+
+ggplot(movies, aes(x = averageRating)) +
+  geom_histogram(bins = 18) +
+  theme_minimal() +
+  labs(
+    title = "IMDb Rating Distribution",
+    x = "IMDb Rating",
+    y = "Movie Count"
+  )
+```
+
+Most movies are clustered in the rating range from 6 to 8. The rating for the film is either very low or very high.
+
+## Movie Runtime Analysis
+
+```{r runtime-distribution}
+
+ggplot(movies, aes(x = runtime)) +
+  geom_histogram(bins = 25) +
+  theme_minimal() +
+  labs(
+    title = "Runtime Distribution",
+    x = "Runtime (minutes)",
+    y = "Movies"
+  )
+```
+
+Most movies have durations ranging from 90 to 140 minutes. Very few films have unusually long or short duration
+
+## Popularity and Ratings
+
+```{r popularity-scatter}
+
+ggplot(movies, aes(x = popularity, y = averageRating)) +
+  geom_point(alpha = 0.35) +
+  theme_minimal() +
+  labs(
+    title = "Popularity Compared to IMDb Ratings",
+    x = "Popularity",
+    y = "IMDb Rating"
+  )
+```
+
+There seems to be a slight positive correlation between popularity and ratings. But the points are scattered throughout the graph and that shows that popularity alone cannot predict ratings.
+
+## Revenue and Ratings
+
+```{r revenue-scatter}
+
+ggplot(movies, aes(x = revenue, y = averageRating)) +
+  geom_point(alpha = 0.35) +
+  theme_minimal() +
+  labs(
+    title = "Revenue Compared to IMDb Ratings",
+    x = "Revenue",
+    y = "IMDb Rating"
+  )
+```
+
+Movies with exceptionally high revenues may have good ratings, but many films with high revenues do not get average ratings from the audience.
+
+## Most Common Languages
+
+```{r language-analysis}
+
+movies %>%
+  count(original_language, sort = TRUE) %>%
+  head(10) %>%
+  ggplot(aes(x = reorder(original_language, n), y = n)) +
+  geom_col() +
+  coord_flip() +
+  theme_minimal() +
+  labs(
+    title = "Most Common Movie Languages",
+    x = "Language",
+    y = "Count"
+  )
+```
+
+The majority of movies within the dataset are in English, and therefore, we cannot say that the dataset is uniformly distributed amongst all languages.
+
+## Genre Feature Engineering
+
+```{r genre-feature}
+
+movies <- movies %>%
+  mutate(
+    genre_total = str_count(genres, ",") + 1
+  )
+
+genre_table <- movies %>%
+  count(genre_total)
+
+simple_table(genre_table)
+```
+
+Film classifications do not need to be restricted to one genre only; there may be films that fall under several genres simultaneously. A new variable `genre_total` was created to reflect the number of genres to which each film belonged.
+
+## Correlation Matrix
+
+```{r correlation-analysis}
+
+correlation_table <- movies %>%
+  select(
+    averageRating,
+    popularity,
+    runtime,
+    budget,
+    revenue,
+    vote_count,
+    numVotes,
+    genre_total
+  )
+
+cor_matrix <- round(
+  cor(correlation_table, use = "complete.obs"),
+  2
+)
+
+simple_table(as.data.frame(cor_matrix))
+```
+
+The correlation values range from low to moderate. Some of the variables relating to votes and popularity display a positive connection to IMDb scores but none of them can be considered a significant predictor of the ratings alone.
+
+# Data Preparation
+
+Before training models, the dataset needs additional preprocessing to improve modeling quality
+
+## Removing Incomplete Observations
+
+```{r remove-missing}
+
+movies <- movies %>%
+  filter(
+    !is.na(averageRating),
+    !is.na(popularity),
+    !is.na(runtime),
+    !is.na(budget),
+    !is.na(revenue),
+    !is.na(vote_count),
+    !is.na(numVotes),
+    !is.na(release_date)
+  )
+
+glimpse(movies)
+```
+
+Rows with missing values in important variables were removed.
+
+## Creating Release Year Variable
+
+```{r release-year}
+
+movies <- movies %>%
+  mutate(
+    release_year = year(release_date)
+  )
+
+summary(movies$release_year)
+```
+
+The release date has less utility than the release year, which was therefore extracted for analysis
+
+## Removing Extreme Values
+
+```{r remove-outliers}
+
+budget_cutoff <- quantile(movies$budget, 0.98, na.rm = TRUE)
+
+revenue_cutoff <- quantile(movies$revenue, 0.98, na.rm = TRUE)
+
+movies <- movies %>%
+  filter(
+    budget <= budget_cutoff,
+    revenue <= revenue_cutoff
+  )
+
+summary(movies$budget)
+summary(movies$revenue)
+```
+
+Outliers with extremely high values may have a significant impact on regression analysis. To reduce this effect, movies above the 98th percentile were removed.
+
+## Logarithmic Transformations
+
+```{r log-transformations}
+
+movies <- movies %>%
+  mutate(
+    budget_log = log1p(budget),
+    revenue_log = log1p(revenue),
+    votes_log = log1p(vote_count),
+    imdb_votes_log = log1p(numVotes)
+  )
+
+movies %>%
+  select(
+    budget_log,
+    revenue_log,
+    votes_log,
+    imdb_votes_log
+  ) %>%
+  summary()
+```
+
+Log transformations reduce skewness and make numerical variables more stable for modeling.
+
+## Final Dataset for Modeling
+
+```{r final-model-data}
+
+model_data <- movies %>%
+  select(
+    averageRating,
+    popularity,
+    runtime,
+    release_year,
+    genre_total,
+    budget_log,
+    revenue_log,
+    votes_log,
+    imdb_votes_log
+  ) %>%
+  na.omit()
+
+glimpse(model_data)
+```
+
+The final dataset now contains only cleaned variables prepared for machine learning.
+
+# Prediction Models
+
+This project compares baseline prediction, multiple linear regression, regression tree and random forest.
+
+## Baseline Prediction
+
+```{r baseline-model}
+
+baseline_prediction <- mean(model_data$averageRating)
+
+baseline_rmse <- sqrt(
+  mean(
+    (model_data$averageRating - baseline_prediction)^2
+  )
+)
+
+baseline_rmse
+```
+
+The base model is expected to predict the same average for all movies. This creates a reference point for evaluating more advanced models.
+
+## Multiple Linear Regression
+
+```{r linear-regression-cv}
+
+set.seed(123)
+
+cv_folds <- createFolds(model_data$averageRating, k = 10)
+
+linear_results <- data.frame(
+  fold = integer(),
+  rmse = numeric(),
+  r_squared = numeric()
+)
+
+for(i in seq_along(cv_folds)) {
+
+  test_ids <- cv_folds[[i]]
+
+  training_data <- model_data[-test_ids, ]
+  testing_data <- model_data[test_ids, ]
+
+  regression_model <- lm(
+    averageRating ~
+      popularity +
+      runtime +
+      release_year +
+      genre_total +
+      budget_log +
+      revenue_log +
+      votes_log +
+      imdb_votes_log,
+    data = training_data
+  )
+
+  predicted_values <- predict(
+    regression_model,
+    newdata = testing_data
+  )
+
+  linear_results <- rbind(
+    linear_results,
+    data.frame(
+      fold = i,
+      rmse = sqrt(mean(
+        (testing_data$averageRating - predicted_values)^2
+      )),
+      r_squared = cor(
+        testing_data$averageRating,
+        predicted_values
+      )^2
+    )
+  )
+}
+
+simple_table(linear_results)
+```
+
+Cross validation was done to test the model using different samples of the dataset.
+
+## Linear Regression Performance
+
+```{r linear-performance}
+
+linear_summary <- linear_results %>%
+  summarise(
+    mean_rmse = mean(rmse),
+    mean_r_squared = mean(r_squared, na.rm = TRUE)
+  )
+
+simple_table(linear_summary)
+```
+
+RMSE indicates the error involved in making predictions while the mean R-squared indicates the amount of variation accounted for by the model.
+
+## Linear Regression Visualization
+
+```{r linear-rmse-plot}
+
+ggplot(linear_results, aes(x = fold, y = rmse)) +
+  geom_col() +
+  theme_minimal() +
+  labs(
+    title = "Linear Regression RMSE by Fold",
+    x = "Fold",
+    y = "RMSE"
+  )
+```
+
+RMSE values remain relatively stable across folds, suggesting consistent model behavior.
+
+## Final Linear Regression Model
+
+```{r final-linear-model}
+
+final_lm <- lm(
+  averageRating ~
+    popularity +
+    runtime +
+    release_year +
+    genre_total +
+    budget_log +
+    revenue_log +
+    votes_log +
+    imdb_votes_log,
+  data = model_data
+)
+
+summary(final_lm)
+```
+
+The regression summary identifies which variables are statistically important predictors of IMDb ratings.
+
+## Regression Tree Model
+
+```{r decision-tree}
+
+set.seed(123)
+
+tree_results <- data.frame(
+  fold = integer(),
+  rmse = numeric()
+)
+
+for(i in seq_along(cv_folds)) {
+
+  test_ids <- cv_folds[[i]]
+
+  training_data <- model_data[-test_ids, ]
+  testing_data <- model_data[test_ids, ]
+
+  tree_fit <- rpart(
+    averageRating ~
+      popularity +
+      runtime +
+      release_year +
+      genre_total +
+      budget_log +
+      revenue_log +
+      votes_log +
+      imdb_votes_log,
+    data = training_data,
+    method = "anova"
+  )
+
+  tree_predictions <- predict(
+    tree_fit,
+    newdata = testing_data
+  )
+
+  tree_results <- rbind(
+    tree_results,
+    data.frame(
+      fold = i,
+      rmse = sqrt(mean(
+        (testing_data$averageRating - tree_predictions)^2
+      ))
+    )
+  )
+}
+
+simple_table(tree_results)
+```
+
+Regression trees can capture nonlinear relationships and interactions between variables.
+
+## Regression Tree Visualization
+
+```{r tree-plot}
+
+ggplot(tree_results, aes(x = fold, y = rmse)) +
+  geom_col() +
+  theme_minimal() +
+  labs(
+    title = "Regression Tree RMSE",
+    x = "Fold",
+    y = "RMSE"
+  )
+```
+
+The chart shows the prediction error for each fold of the regression tree model.
+
+## Final Regression Tree
+
+```{r final-tree}
+
+final_tree <- rpart(
+  averageRating ~
+    popularity +
+    runtime +
+    release_year +
+    genre_total +
+    budget_log +
+    revenue_log +
+    votes_log +
+    imdb_votes_log,
+  data = model_data,
+  method = "anova"
+)
+
+rpart.plot(final_tree)
+```
+
+The tree diagram visualizes how the model splits movies into groups based on different characteristics.
+
+## Random Forest
+
+```{r random-forest}
+
+set.seed(123)
+
+forest_model <- randomForest(
+  averageRating ~
+    popularity +
+    runtime +
+    release_year +
+    genre_total +
+    budget_log +
+    revenue_log +
+    votes_log +
+    imdb_votes_log,
+  data = model_data,
+  ntree = 250,
+  importance = TRUE
+)
+
+forest_model
+```
+
+Random forests combine many decision trees and usually improve prediction accuracy compared to a single tree.
+
+## Variable Importance
+
+```{r variable-importance}
+
+importance(forest_model)
+
+varImpPlot(forest_model)
+```
+
+This output shows which variables contribute the most to prediction quality.
+
+## Comparing Model Performance
+
+```{r compare-models}
+
+forest_rmse <- sqrt(
+  tail(forest_model$mse, 1)
+)
+
+results_table <- data.frame(
+  Model = c(
+    "Baseline",
+    "Linear Regression",
+    "Regression Tree",
+    "Random Forest"
+  ),
+  RMSE = c(
+    baseline_rmse,
+    mean(linear_results$rmse),
+    mean(tree_results$rmse),
+    forest_rmse
+  )
+)
+
+simple_table(results_table)
+```
+
+Smaller RMSE values indicate better predictive performance.
+
+# Final Discussion
+
+This project investigates the possibility of predicting the ratings of movies on IMDb based on their attributes using different machine learning models. According to the exploratory, a significant number of numerical features are highly skewed and include outliers. Preprocessed and transformed data was then used to train and evaluate several algorithms.
+
+A random forest algorithm provided the best prediction results. Features associated with the movie popularity and votes tended to have more impact on rating predictions than financial indicators, for instance, the movie budget or revenue. However, the performance of prediction is poor, since movies ratings are determined by various subjective factors, which cannot be captured in the dataset. Further research should enhance the model through adding more textual or categorical variables like actors, directors, production houses and movies themselves.
+
+# References
+
+TMDB + IMDb Merged Movies Dataset. Kaggle. https://www.kaggle.com/datasets/ggtejas/tmdb-imdb-merged-movies-dataset
+
+Wickham, H., & Grolemund, G. (2017). R for data science: Visualize, model, transform, tidy, and import data. O’Reilly Media. https://r4ds.had.co.nz/index.html
+
